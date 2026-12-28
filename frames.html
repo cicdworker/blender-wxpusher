@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>PNG 序列点名 · Blender 漏帧练习</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1c2c;color:#ecf5f7;font:16px/1.7 system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:5vh 5%}h1{line-height:1.22;font-size:clamp(26px,5vw,40px);margin:.4em 0}
+p{margin:.6em 0;color:#c6d6e2}b,output{color:#75eadb}small{letter-spacing:.12em;color:#ffbc83}
+section{padding:clamp(14px,3vw,26px);margin:22px 0;border:1px solid #375269;border-radius:14px;background:#14283b}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:12px 0}input,select,button{font:inherit;border-radius:7px;padding:.42em .7em;border:1px solid #66819a;background:#122234;color:inherit}
+input,select{display:block;margin-top:4px}input[type=number]{width:8em;max-width:100%}input[type=file]{width:100%;padding:.85em;border-style:dashed}
+button{cursor:pointer}button:hover{background:#284c63}button:first-child{background:#8af0db;color:#122234;border-color:#8af0db}
+:focus-visible{outline:3px solid #ffbc83;outline-offset:3px}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:5px;margin:12px 0}
+#grid span{text-align:center;font:14px/2.3 ui-monospace,monospace;border-radius:4px;background:#1c4751;color:#acffef}
+#grid .gap{background:#ffbc83;color:#2e1e16;font-weight:bold}output{display:block;font-weight:700;font-size:1.1em}
+#detail{overflow-wrap:anywhere}code{color:#ffe1c7}footer{color:#9fb6c9;font-size:.88em}
+</style>
+<main>
+<small>BLENDER　/　离线工具</small>
+<h1>选了 24 张，为什么还少一帧？</h1>
+<p>试试从 1 到 24 逐帧点名。样例里多了一张第 25 帧，它能补上中间的空位吗？</p>
+<div class="row"><button id="demo">缺一帧</button><button id="repair">模拟补回</button><button id="several">多处缺帧</button><button id="clear">清空</button></div>
+<section>
+<div aria-live="polite"><b id="source"></b><output id="total"></output><p id="detail"></p></div>
+<div id="grid" aria-hidden="true"></div>
+<p id="note"></p>
+</section>
+<h2>检查自己的序列</h2>
+<p>先从同一目录选中一组文件，再按实际命名调整范围。只比较文件名和大小，不读取图片内容，不写文件，不联网。关闭本页即结束。</p>
+<label>选择多张 PNG<input type="file" id="files" multiple accept=".png" autocomplete="off"></label>
+<div class="row">
+<label>第 1 帧命名<select id="mode"><option value="frame_">frame_0001.png</option><option value="">0001.png</option></select></label>
+<label>起始帧<input id="start" type="number" min="1" max="1048574" value="1" required></label>
+<label>结束帧<input id="end" type="number" min="1" max="1048574" value="24" required></label>
+</div>
+<p>每次最多检查 10,000 帧。严格区分大小写，帧号至少补足四位。没有选到、文件为空或同一帧出现多次，都会标为待查。全缺时先核对命名和选取范围。</p>
+<p>单帧补渲前，先检查模拟缓存和跨帧依赖。补渲到新目录，再对照前后两帧。文件齐全仍需回放。需要检查 PNG 文件头或离开电脑时收一条提醒，可按同目录 README 中的命令行步骤继续。</p>
+<footer>WxPusher 团队 · AI 辅助制作 · 独立练习，不启动 Blender，不发送通知。</footer>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const rows = el('grid');
+let names = [];
+function ranges(nums) {
+  const parts = [];
+  for (let i = 0; i < nums.length;) {
+    const start = nums[i++];
+    while (i < nums.length && nums[i] === nums[i - 1] + 1) i++;
+    const end = nums[i - 1];
+    parts.push(start === end ? String(start) : start + '–' + end);
+  }
+  return parts.slice(0, 24).join('、') + (parts.length > 24 ? '…（仅前 24 段）' : '');
+}
+function examine(items, start, end, prefix) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 ||
+      end > 1048574 || end < start || end - start >= 10000) return null;
+  const hits = new Map();
+  for (const file of items) {
+    hits.set(file.name, !hits.has(file.name) && file.size > 0);
+  }
+  const gaps = [];
+  let matches = 0;
+  for (let n = start; n <= end; n++) {
+    const name = prefix + String(n).padStart(4,'0') + '.png';
+    if (!hits.get(name)) gaps.push(n);
+    if (hits.has(name)) matches++;
+  }
+  return {gaps, count:end - start + 1, extra:items.length - matches};
+}
+function show() {
+  const start = Number(el('start').value), end = Number(el('end').value);
+  const result = examine(names,start,end,el('mode').value);
+  rows.replaceChildren();
+  el('detail').textContent = '';
+  el('note').textContent = '';
+  if (!result || !names.length) {
+    el('total').textContent = !result ? '请检查帧号范围和数量。' : '请选择文件，或载入样例。';
+    return;
+  }
+  const {gaps,count,extra} = result;
+  const absent = new Set(gaps);
+  el('total').textContent = '选中 ' + names.length + ' 张，符合条件 ' + (count-gaps.length) + '/' + count + ' 帧';
+  el('detail').textContent = (gaps.length ? '待查帧号　' + ranges(gaps) : '按文件名和大小检查，未发现缺帧。') +
+    (extra ? '　另有 ' + extra + ' 张范围外、命名不符或重复的文件。' : '');
+  // Center the preview near the first gap, even for long sequences.
+  const first = Math.max(start,Math.min((gaps[0] || start) - 12,end - 95));
+  const last = Math.min(end,first + 95);
+  for (let i = first; i <= last; i++) {
+    const node = document.createElement('span');
+    node.className = absent.has(i) ? 'gap' : '';
+    node.textContent = (absent.has(i) ? '?' : '') + i;
+    rows.append(node);
+  }
+  el('note').textContent = '预览第 ' + first + ' 至 ' + last + ' 帧。问号表示待查，计数覆盖整个指定范围。';
+}
+function loadSample(mode) {
+  el('files').value = '';
+  el('start').value = '1'; el('end').value = '24'; el('mode').value = 'frame_';
+  el('source').textContent = mode === 'clear' ? '' : '模拟样例';
+  names = [];
+  if (mode !== 'clear') {
+    for (let i=1; i<=25; i++) {
+      if (mode !== 'repair' && i === 13) continue;
+      if (mode === 'several' && [2,3,4,19,20].includes(i)) continue;
+      names.push({name:'frame_'+String(i).padStart(4,'0')+'.png', size:100});
+    }
+  }
+  show();
+}
+for (const key of ['demo','repair','several','clear']) el(key).onclick = () => loadSample(key);
+for (const key of ['start','end','mode']) el(key).oninput = show;
+el('files').onchange = () => {
+  names = Array.from(el('files').files, f => ({name:f.name, size:f.size}));
+  el('source').textContent = '本机选择';
+  show();
+};
+loadSample('demo');
+</script>
+</html>
